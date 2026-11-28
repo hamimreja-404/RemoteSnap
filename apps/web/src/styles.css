@@ -1,0 +1,55 @@
+@import 'tailwindcss';
+
+body {
+  background: #f4f6f8;
+}
+
+.remote {
+  min-height: 320px;
+  height: 100dvh;
+  padding-top: max(8px, env(safe-area-inset-top));
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid #195c8e;
+  outline-offset: 2px;
+}
+
+.icon-back {
+  width: 9px;
+  height: 9px;
+  border-top: 2px solid currentColor;
+  border-left: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.icon-timer,
+.icon-shutter {
+  position: relative;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.icon-timer::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 2px;
+  width: 4px;
+  height: 5px;
+  border-left: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+}
+
+.icon-shutter::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: inherit;
+  background: currentColor;
+}

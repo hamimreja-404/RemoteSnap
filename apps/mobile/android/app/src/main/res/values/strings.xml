@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">RemoteSnap</string>
+    <string name="shutter_service_name">RemoteSnap shutter</string>
+    <string name="shutter_service_description">Presses the Samsung Camera shutter when you start a test in RemoteSnap.</string>
+</resources>

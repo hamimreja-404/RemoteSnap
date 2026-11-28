@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <size android:width="48dp" android:height="48dp" />
+            <corners android:radius="12dp" />
+            <solid android:color="@color/remotesnap_icon_background" />
+        </shape>
+    </item>
+    <item android:width="48dp" android:height="48dp" android:gravity="center">
+        <inset
+            android:insetLeft="6%"
+            android:insetRight="6%"
+            android:insetBottom="10%">
+            <bitmap
+                android:src="@drawable/remotesnap_mark"
+                android:gravity="fill"
+                android:filter="true" />
+        </inset>
+    </item>
+</layer-list>

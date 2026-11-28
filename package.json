@@ -1,0 +1,10 @@
+{
+  "name": "camera-remote",
+  "private": true,
+  "workspaces": ["apps/web", "apps/server"],
+  "scripts": {
+    "build:remote": "npm run build -w apps/web",
+    "remote": "node apps/server/src/index.mjs",
+    "test": "node --test apps/server/test/*.test.mjs"
+  }
+}
