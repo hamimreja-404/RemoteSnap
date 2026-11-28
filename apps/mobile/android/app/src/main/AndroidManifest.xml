@@ -2,7 +2,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <queries>
       <package android:name="com.sec.android.app.camera" />
@@ -29,6 +31,11 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
       </activity>
+      <service
+        android:name=".pairing.RemoteSessionService"
+        android:enabled="${shutterTestEnabled}"
+        android:exported="false"
+        android:foregroundServiceType="connectedDevice" />
       <service
         android:name=".preview.PreviewCaptureService"
         android:enabled="${shutterTestEnabled}"

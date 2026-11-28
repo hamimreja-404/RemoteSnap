@@ -72,6 +72,30 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+def workspace = rootProject.file("../../..")
+def browserBuildDir = layout.buildDirectory.dir("generated/remoteBrowser")
+def browserAssetsDir = layout.buildDirectory.dir("generated/remoteBrowserAssets")
+def buildRemoteBrowser = tasks.register("buildRemoteBrowser", Exec) {
+    workingDir new File(workspace, "apps/web")
+    inputs.files(
+        fileTree(new File(workspace, "apps/web")) {
+            exclude "node_modules/**", "dist/**"
+        },
+        new File(workspace, "assets/brand"),
+        new File(workspace, "package.json"),
+        new File(workspace, "package-lock.json")
+    )
+    outputs.dir browserBuildDir
+    commandLine "node", new File(workspace, "node_modules/vite/bin/vite.js").absolutePath,
+        "build", "--outDir", browserBuildDir.get().asFile.absolutePath, "--emptyOutDir"
+}
+def packageRemoteBrowser = tasks.register("packageRemoteBrowser", Sync) {
+    dependsOn buildRemoteBrowser
+    from(browserBuildDir) { into "remote-web" }
+    into browserAssetsDir
+}
+tasks.named("preBuild").configure { dependsOn packageRemoteBrowser }
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -85,6 +109,9 @@ android {
     }
 
     namespace "com.cameraremote"
+    sourceSets.main.assets.srcDir(browserAssetsDir)
+    packaging.resources.merges += "META-INF/io.netty.versions.properties"
+    packaging.resources.excludes += "META-INF/INDEX.LIST"
     defaultConfig {
         applicationId "com.cameraremote"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -129,7 +156,8 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("io.netty:netty-codec-http:4.1.141.Final")
+    implementation("com.google.zxing:core:3.5.4")
     implementation("io.github.webrtc-sdk:android:150.7871.04")
 
     if (hermesEnabled.toBoolean()) {

@@ -5,7 +5,6 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
@@ -18,36 +17,28 @@ import com.cameraremote.camera.ShutterPress
 import com.cameraremote.preview.PreviewCaptureService
 import com.cameraremote.shutter.ShutterResult
 import com.cameraremote.shutter.ShutterTestController
-import okhttp3.HttpUrl
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 internal object PairingSession {
   private val handler = Handler(Looper.getMainLooper())
-  private val client = OkHttpClient.Builder()
-    .connectTimeout(6, TimeUnit.SECONDS)
-    .pingInterval(5, TimeUnit.SECONDS)
-    .build()
   private val listeners = mutableSetOf<() -> Unit>()
-  private var socket: WebSocket? = null
-  private var discoveryId: String? = null
-  private var preferences: SharedPreferences? = null
+  private var hostContext: Context? = null
+  private var hostId: String? = null
+  private var host: LocalRemoteServer? = null
+  private var remote: RemoteBrowser? = null
+  private var inviteToken = ""
+  private var codeAttempts = 0
   private var previewId: String? = null
   private var previewService: PreviewCaptureService? = null
   private var service: AccessibilityService? = null
-  private var currentLease: Pair<String, Long>? = null
-  private var previousLease: Pair<String, Long>? = null
   private var openedAt = 0L
   private var shotId: String? = null
-  private var lastShotId: String? = null
+  private var nextShot = 0L
   private var countdown: Runnable? = null
+  private var shotWatchdog: Runnable? = null
   private val tick = Runnable { refreshReadiness() }
+  private val expiry = Runnable { end("ended") }
 
   var state = "idle"
     private set
@@ -64,60 +55,50 @@ internal object PairingSession {
   fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
 
   fun start(context: Context) {
-    check(ShutterTestController.service != null) { "Enable the shutter test service first." }
-    if (discoveryId != null || socket != null) return
-    val relayPreferences = relayPreferences(context)
-    val savedAddress = relayPreferences.getString(LAST_RELAY_ADDRESS, "").orEmpty()
-    val requestId = UUID.randomUUID().toString()
-    discoveryId = requestId
-    setState("discovering")
-    Thread({
-      val base = RelayDiscovery.find(savedAddress)
-      handler.post {
-        if (discoveryId != requestId) return@post
-        discoveryId = null
-        if (base == null) {
-          setState("relayNotFound")
-        } else {
-          connect(relayPreferences, base)
-        }
-      }
-    }, "CameraRelayDiscovery").start()
+    check(ShutterTestController.service != null) { "Enable shutter access first." }
+    if (hostId != null) return
+    val application = context.applicationContext
+    val id = UUID.randomUUID().toString()
+    hostContext = application
+    hostId = id
+    setState("starting")
+    val intent = Intent(application, RemoteSessionService::class.java)
+      .putExtra(RemoteSessionService.EXTRA_REQUEST, id)
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) application.startForegroundService(intent)
+      else application.startService(intent)
+    } catch (error: RuntimeException) {
+      Log.w("CameraRemote", "Could not open the local session service", error)
+      end("hostUnavailable")
+    }
   }
 
-  private fun connect(relayPreferences: SharedPreferences, base: HttpUrl) {
-    preferences = relayPreferences
-    address = base.toString().trimEnd('/')
-    setState("connecting")
-    val request = Request.Builder().url(base.newBuilder().addPathSegment("socket").build()).build()
-    socket = client.newWebSocket(request, object : WebSocketListener() {
-      override fun onOpen(webSocket: WebSocket, response: Response) {
-        handler.post { if (socket === webSocket) send("create") }
-      }
+  fun expectsHost(id: String): Boolean = hostId == id
 
-      override fun onMessage(webSocket: WebSocket, text: String) {
-        handler.post {
-          if (socket !== webSocket) return@post
-          val message = runCatching { JSONObject(text) }.getOrNull() ?: return@post
-          receive(message)
-        }
-      }
+  fun hostReady(id: String, server: LocalRemoteServer, base: String, code: String, token: String, qr: String) {
+    if (!expectsHost(id)) {
+      server.close()
+      return
+    }
+    host = server
+    address = base
+    this.code = code
+    inviteToken = token
+    this.qr = qr
+    handler.postDelayed(expiry, 10 * 60_000L)
+    setState("waiting")
+  }
 
-      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-        webSocket.close(1000, null)
-        handler.post { if (socket === webSocket) end("ended") }
-      }
+  fun hostFailed(id: String, reason: String) {
+    if (expectsHost(id)) end(reason)
+  }
 
-      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-        response?.close()
-        handler.post {
-          if (socket === webSocket) {
-            Log.i("CameraRemote", "Pairing relay connection failed", t)
-            end("disconnected")
-          }
-        }
-      }
-    })
+  fun hostStopped(id: String) {
+    if (expectsHost(id)) end("ended")
+  }
+
+  fun onBrowserDisconnected(id: String, browser: RemoteBrowser) {
+    if (expectsHost(id) && remote === browser) end("disconnected")
   }
 
   fun approve(activity: Activity) {
@@ -129,7 +110,7 @@ internal object PairingSession {
       end("cameraUnavailable")
       return
     }
-    send("approve")
+    send("state", "state" to "opening")
     send("previewState", "status" to if (previewId == null) "off" else "starting")
     openedAt = SystemClock.elapsedRealtime()
     setState("opening")
@@ -168,7 +149,7 @@ internal object PairingSession {
     }
   }
 
-  fun expectsPreview(id: String): Boolean = previewId == id && socket != null
+  fun expectsPreview(id: String): Boolean = previewId == id && remote != null
 
   fun attachPreview(id: String, captureService: PreviewCaptureService) {
     if (!expectsPreview(id)) {
@@ -180,7 +161,7 @@ internal object PairingSession {
   }
 
   fun sendPreviewSignal(id: String, message: JSONObject) {
-    if (expectsPreview(id)) socket?.send(message.toString())
+    if (expectsPreview(id)) remote?.send(message)
   }
 
   fun previewEnded(id: String, status: String) {
@@ -195,47 +176,87 @@ internal object PairingSession {
 
   fun serviceDisconnected(service: AccessibilityService) {
     if (this.service === service ||
-      ShutterTestController.service == null && (socket != null || discoveryId != null)) end("ended")
+      ShutterTestController.service == null && hostId != null) end("ended")
   }
 
   fun end(nextState: String = "idle") {
-    val connection = socket
-    socket = null
-    discoveryId = null
+    val connection = remote
+    remote = null
+    hostId = null
     previewId = null
     previewService?.stopVideo()
     previewService = null
     previewStatus = "off"
     handler.removeCallbacks(tick)
+    handler.removeCallbacks(expiry)
     countdown?.let(handler::removeCallbacks)
     countdown = null
+    shotWatchdog?.let(handler::removeCallbacks)
+    shotWatchdog = null
     service = null
-    preferences = null
-    currentLease = null
-    previousLease = null
     shotId = null
-    lastShotId = null
+    nextShot = 0L
+    inviteToken = ""
+    codeAttempts = 0
     code = ""
     qr = ""
-    connection?.close(1000, "Session ended")
+    address = ""
+    connection?.send(JSONObject().put("type", "ended"))
+    connection?.close()
+    host?.close()
+    host = null
+    hostContext?.let { it.stopService(Intent(it, RemoteSessionService::class.java)) }
+    hostContext = null
     setState(nextState)
   }
 
-  private fun receive(message: JSONObject) {
-    when (message.optString("type")) {
-      "created" -> {
-        code = message.optString("code")
-        qr = message.optString("qr")
-        setState(if (state == "approval") "approval" else "waiting")
+  fun onBrowserMessage(id: String, browser: RemoteBrowser, message: JSONObject) {
+    if (!expectsHost(id) || !browser.connected) return
+    val type = message.optString("type")
+    if (browser !== remote) {
+      if (type == "join") join(browser, message.opt("invite") as? String)
+      return
+    }
+    if (type == "end") {
+      end("ended")
+      return
+    }
+    if (state != "opening" && state != "ready") return
+    when (type) {
+      "takePhoto" -> when (message.opt("delaySeconds")) {
+        null, 0 -> takePhoto(0)
+        3 -> takePhoto(3)
+        else -> Unit
       }
-      "joined" -> setState("approval")
-      "ended" -> end("ended")
-      "takePhoto" -> takePhoto(message.optString("id"), message.optString("lease"), message.optInt("delaySeconds"))
-      "answer", "ice" -> previewService?.receive(message)
+      "answer" -> if (((message.opt("sdp") as? String)?.length ?: 0) in 1..48_000) {
+        previewService?.receive(message)
+      }
+      "ice" -> if (((message.opt("candidate") as? String)?.length ?: 0) in 1..4_000 &&
+        ((message.opt("mid") as? String)?.length ?: -1) in 0..64 &&
+        (message.opt("index") as? Int ?: -1) in 0..8) {
+        previewService?.receive(message)
+      }
       "previewState" -> if (message.optString("status") == "unavailable") {
         previewId?.let { previewEnded(it, "unavailable") }
       }
     }
+  }
+
+  private fun join(browser: RemoteBrowser, invite: String?) {
+    val validInvite = state == "waiting" && invite != null &&
+      (invite == inviteToken || (codeAttempts < 12 && invite == code))
+    if (!validInvite) {
+      if (state == "waiting" && invite?.matches(Regex("[0-9]{6}")) == true && codeAttempts < 12) {
+        codeAttempts++
+      }
+      browser.send(JSONObject().put("type", "rejected"))
+      browser.close()
+      return
+    }
+    remote = browser
+    inviteToken = ""
+    send("state", "state" to "approval")
+    setState("approval")
   }
 
   private fun refreshReadiness() {
@@ -248,31 +269,30 @@ internal object PairingSession {
       }
     } else {
       if (state != "ready") {
-        preferences?.edit()?.putString(LAST_RELAY_ADDRESS, address)?.apply()
         setState("ready")
+        send("state", "state" to "ready")
       }
-      if (currentLease?.let { now - it.second >= 1_500 } != false) {
-        previousLease = currentLease
-        currentLease = UUID.randomUUID().toString() to now
-      }
-      send("ready", "lease" to currentLease!!.first)
       previewService?.startVideo()
     }
     handler.postDelayed(tick, 700)
   }
 
-  private fun takePhoto(id: String, lease: String, delaySeconds: Int) {
+  private fun takePhoto(delaySeconds: Int) {
     val connectedService = service ?: return
-    if (state != "ready" || id.isBlank() || shotId != null || lastShotId == id) return
-    if (delaySeconds != 0 && delaySeconds != 3) return
+    if (state != "ready" || shotId != null) return
+    if (!cameraIsActive(connectedService)) {
+      end("cameraClosed")
+      return
+    }
     val now = SystemClock.elapsedRealtime()
-    if (listOfNotNull(currentLease, previousLease).none { it.first == lease && now - it.second < 3_500 }) {
-      send("result", "id" to id, "result" to "STALE_REQUEST")
+    if (now < nextShot) {
+      send("result", "result" to "TRY_AGAIN")
       return
     }
 
+    val id = UUID.randomUUID().toString()
     shotId = id
-    lastShotId = id
+    send("state", "state" to "busy")
     if (delaySeconds == 0) {
       fireShutter(id, connectedService)
       return
@@ -282,15 +302,19 @@ internal object PairingSession {
     val countdownTask = object : Runnable {
       override fun run() {
         if (shotId != id || state != "ready" || service !== connectedService) return
+        if (remote?.connected != true) {
+          end("disconnected")
+          return
+        }
         val remaining = due - SystemClock.elapsedRealtime()
         if (remaining <= 0) {
           countdown = null
-          send("countdown", "id" to id, "seconds" to 0)
+          send("countdown", "seconds" to 0)
           fireShutter(id, connectedService)
           return
         }
         val seconds = (remaining + 999) / 1_000
-        send("countdown", "id" to id, "seconds" to seconds.toInt())
+        send("countdown", "seconds" to seconds.toInt())
         handler.postDelayed(this, remaining - (seconds - 1) * 1_000)
       }
     }
@@ -302,11 +326,14 @@ internal object PairingSession {
     val complete = { result: ShutterResult ->
       if (shotId == id) {
         shotId = null
+        shotWatchdog = null
+        nextShot = SystemClock.elapsedRealtime() + 600
         Log.i("CameraRemote", "remoteShutter=${result.name}")
-        send("result", "id" to id, "result" to result.name)
+        send("result", "result" to result.name)
       }
     }
     val deadline = Runnable { complete(ShutterResult.ACTION_UNCONFIRMED) }
+    shotWatchdog = deadline
     handler.postDelayed(deadline, 2_000)
     ShutterPress.perform(connectedService) {
       handler.removeCallbacks(deadline)
@@ -327,7 +354,7 @@ internal object PairingSession {
   private fun send(type: String, vararg values: Pair<String, Any>) {
     val message = JSONObject().put("type", type)
     for ((key, value) in values) message.put(key, value)
-    socket?.send(message.toString())
+    remote?.send(message)
   }
 
   private fun setState(value: String) {
@@ -340,9 +367,5 @@ internal object PairingSession {
     listeners.forEach { it() }
   }
 
-  private fun relayPreferences(context: Context): SharedPreferences =
-    context.getSharedPreferences("camera_remote_pairing", Context.MODE_PRIVATE)
-
-  private const val LAST_RELAY_ADDRESS = "last_relay_address"
   const val PREVIEW_REQUEST_CODE = 8472
 }

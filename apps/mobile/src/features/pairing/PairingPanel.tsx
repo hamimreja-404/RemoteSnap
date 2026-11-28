@@ -19,29 +19,24 @@ import {
 import type { ShutterAction } from '../shutter-test/useShutterTest';
 
 const progress: Record<string, string> = {
-  discovering: 'Finding your PC…',
-  connecting: 'Connecting…',
+  starting: 'Starting local session…',
   opening: 'Opening Samsung Camera…',
 };
 
 const outcomes: Record<string, string> = {
   ended: 'Session ended.',
-  relayNotFound:
-    'Start the relay on your PC and check that both phones are on the same network.',
-  disconnected: 'Connection lost. Check your network and try again.',
+  networkUnavailable:
+    'Turn on this phone’s hotspot or join Wi-Fi, then try again.',
+  hostUnavailable: 'Could not start the local session. Try again.',
+  disconnected: 'Connection lost. Check Wi-Fi and try again.',
   cameraClosed: 'Samsung Camera closed or the phone locked.',
   cameraUnavailable: 'Could not open Samsung Camera.',
 };
 
 export function isPairingActive(state?: string) {
-  return [
-    'discovering',
-    'connecting',
-    'waiting',
-    'approval',
-    'opening',
-    'ready',
-  ].includes(state ?? '');
+  return ['starting', 'waiting', 'approval', 'opening', 'ready'].includes(
+    state ?? '',
+  );
 }
 
 export function PairingPanel({
@@ -83,7 +78,9 @@ export function PairingPanel({
               ]}
             >
               {showQr ? (
-                <CardText>Scan with your other phone’s camera.</CardText>
+                <CardText>
+                  Join the same Wi-Fi or hotspot on your other phone, then scan.
+                </CardText>
               ) : (
                 <>
                   <CardText>

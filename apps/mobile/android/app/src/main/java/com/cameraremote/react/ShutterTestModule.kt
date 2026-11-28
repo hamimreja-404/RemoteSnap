@@ -72,7 +72,9 @@ internal class ShutterTestModule(context: ReactApplicationContext) : NativeShutt
   }
 
   override fun startPairing(promise: Promise) = pairing(promise) {
-    PairingSession.start(reactApplicationContext)
+    val activity = checkNotNull(reactApplicationContext.currentActivity)
+    check(activity.hasWindowFocus()) { "Open RemoteSnap to start a local session." }
+    PairingSession.start(activity)
   }
 
   override fun approvePairing(promise: Promise) = pairing(promise) {

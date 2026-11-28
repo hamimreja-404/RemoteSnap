@@ -77,7 +77,7 @@ test('asks the user to verify a photo after Android reports a shutter action', a
   ReactTestRenderer.act(() => app.unmount());
 });
 
-test('shows Remote Shutter first and starts discovery without an address field', async () => {
+test('shows Remote Shutter first and starts a session without an address field', async () => {
   nativeModule.getStatus.mockResolvedValue({
     available: true,
     service: 'ready',
